@@ -76,7 +76,10 @@ export const tracker = new Tracker(
 export const run = (o: RunOptions) => tracker.run(o);
 bridge.setErrorSink(e => tracker.notify('error', message(e)));
 
-export const printerName = computed(() => s.info?.printer || 'U1');
+/** The printer's name: from its hello answer, else the saved printer picked in the header (one that never answered still
+ *  has its own name, not "U1"). */
+export const printerName = computed(() => s.info?.printer
+  || s.config?.settings.printer_choices?.find((c: { active: boolean }) => c.active)?.name || 'U1');
 /** The firmware in words ("Official firmware 2.0.0"), for the Dashboard's page header. */
 export const fwText = computed(() => {
   if (s.phase === 'connecting') return t('fw.connecting');
@@ -149,7 +152,9 @@ export async function syncProject(): Promise<void> {
   const timer = setTimeout(() => { slow = tracker.notify('unknown', t('heads.syncSlow')); }, SYNC_SLOW_MS);
   try {
     const r = await bridge.request({ type: 'sync_project' });
-    tracker.notify(r?.problems ? 'error' : r?.done ? 'success' : 'info', String(r?.text ?? ''));
+    // the plugin's tone: a sync with something left to set by hand is a warning, never an error
+    const tone = ({ success: 'success', warn: 'unknown', info: 'info', error: 'error' } as const)[r?.tone as 'warn'] ?? 'error';
+    tracker.notify(tone, String(r?.text ?? ''));
   } catch (e) {
     tracker.notify('error', t('msg.failed', { action: t('heads.sync'), error: message(e) }));
   } finally {
@@ -301,7 +306,7 @@ function onMessage(m: any): void {
     case 'screen_error': if (s.scrOn) { s.screen = ''; s.screenError = String(m.error ?? ''); } break;
     case 'requirements': if (Array.isArray(m.items)) { s.requirements = m.items; s.reqChecking = false; clearTimeout(reqTimer); } break;
     case 'notice': tracker.notify('info', String(m.text ?? '')); break;
-    case 'config': configHandlers.forEach(h => h(m)); break;
+    case 'config': s.config = m; configHandlers.forEach(h => h(m)); break;
     case 'rfid': rfidHandlers.forEach(h => h(m)); break;
     case 'selection_changed': void hello(); break;
     case 'show_tab': if (m.tab === 'settings') openSettings('print-setup'); break;   // the print setup's "Plugin settings"

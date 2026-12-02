@@ -6,10 +6,11 @@ import Select from 'primevue/select';
 import SelectButton from 'primevue/selectbutton';
 import Checkbox from 'primevue/checkbox';
 import ToggleSwitch from 'primevue/toggleswitch';
-import { OuiBanner, OuiEmpty, OuiFormRow, OuiFormSection, OuiIcon, OuiPrinterList, OuiRequirement, OuiRequirementList, OuiSettingsPages, OuiStatus, type OuiSettingsSection } from '@orca-plugins/ui-foundation/src/components';
+import { OuiBanner, OuiDisclosure, OuiEmpty, OuiFormRow, OuiFormSection, OuiIcon, OuiPrinterList, OuiRequirement, OuiRequirementList, OuiSettingsPages, OuiStatus, type OuiSettingsSection } from '@orca-plugins/ui-foundation/src/components';
 import { chart, circleCheck, clipboard, drop, external, grid, info, languages, plug, printer, refresh, save as saveIcon, settings as settingsIcon, target, wrench, zap } from '@orca-plugins/ui-foundation/src/icons';
 import { themePref, setThemePref, type ThemePref } from '../core/theme';
 import FirmwareCard from './FirmwareCard.vue';
+import { message } from '../core/tracker';
 import { s, run, tracker, controlsOff, busy, printerName, targetKnown, loadRequirements, checkRequirements } from '../app/store';
 import { config, form, dirty, saving, save, discard, valueOf } from '../app/settings';
 import { ask } from '../core/dialog';
@@ -28,17 +29,30 @@ function setRefresh(n: number) { bridge.post({ type: 'spoolman_refresh', value: 
 // Settings > Printers: each change is sent at once ({type: 'printers'}); keys come back masked and stay as stored.
 interface Saved { name: string; host: string; api_key: string }
 const saved = computed<Saved[]>(() => config.value?.settings.printers ?? []);
-const rows = computed(() => saved.value.map(p => ({ id: p.host, name: p.name, address: p.host })));
+// extra: the Edit form's API key opens masked ("••••" keeps the stored key; emptied, it is removed)
+const rows = computed(() => saved.value.map(p => ({ id: p.host, name: p.name, address: p.host, extra: { api_key: p.api_key } })));
 const inUse = computed(() => config.value?.settings.printer_choices?.find((c: { active: boolean }) => c.active)?.address);
+const defaultPrinter = computed(() => {
+  const st = config.value?.settings ?? {};
+  const name = st.printer_name || 'Snapmaker U1';
+  return st.host ? t('conn.defaultHost', { name, address: st.host }) : t('conn.defaultPreset', { name });
+});
 const setPrinters = (value: Saved[]) => bridge.post({ type: 'printers', value });
-const newKey = ref('');
-function addPrinter(e: { name: string; address: string }) {
-  setPrinters([...saved.value, { name: e.name, host: e.address, api_key: newKey.value.trim() }]);
-  newKey.value = '';
+function addPrinter(e: { name: string; address: string; api_key?: unknown }) {
+  setPrinters([...saved.value, { name: e.name, host: e.address, api_key: String(e.api_key ?? '').trim() }]);
 }
-const printerLabels = computed(() => ({ inUse: t('conn.inUse'), use: t('conn.use'), rename: t('files.rename'), remove: t('conn.remove'),
-  removeTitle: t('conn.removePrinter'), cancel: t('common.cancel'), none: t('conn.none'), name: t('conn.printerName'), namePlaceholder: t('setup.printer'),
-  address: t('conn.host'), addressPlaceholder: '192.168.1.20', add: t('conn.addPrinter') }));
+// Edit: name, address and key of one printer, saved by the plugin (it keeps the key, moves the printer in use and its
+// Spoolman links); what it refuses is said in a toast.
+async function editPrinter(e: { id: string; name: string; address: string; api_key?: unknown }) {
+  try {
+    await bridge.request({ type: 'printer_edit', host: e.id, name: e.name, address: e.address, api_key: e.api_key == null ? null : String(e.api_key) });
+  } catch (err) {
+    tracker.notify('error', message(err));
+  }
+}
+// The same address check as the plugin's: a host name or IP, with an optional http(s):// and :port.
+const ADDRESS = /^(https?:\/\/)?(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9.-]*[a-z0-9])?)(:\d{1,5})?\/?$/i;
+const checkAddress = (e: { address: string }) => (ADDRESS.test(e.address.trim().replace(/^"|"$/g, '')) ? undefined : t('conn.addressBad'));
 const autos = computed(() => config.value?.automations ?? []);
 const autoLabel = (a: Automation) => tMaybe(`auto.${a.key}`, a.label);
 const choiceLabel = (v: unknown) => (typeof v === 'boolean' ? t(v ? 'mode.on' : 'mode.off') : tMaybe(`choice.${v}`, String(v)));
@@ -197,9 +211,9 @@ function onEnter(e: KeyboardEvent) { if (e.target instanceof HTMLInputElement &&
                      dismissible :dismiss-key="`ps-off:${pipe?.preset ?? ''}`" :close-label="t('common.close')">
             {{ config.settings.auto_add_pipeline ? t('ps.offAuto') : t('ps.offManual') }}</OuiBanner>
           <p v-if="pipe?.on" class="u1-status-line" data-test="ps-on"><OuiStatus state="ok">{{ t('ps.chipOn') }}</OuiStatus><span>{{ t('ps.on', { preset: pipe.preset }) }}</span></p>
-          <details class="u1-details" data-test="ps-when"><summary>{{ t('ps.when') }}</summary>
-            <div class="oui-stack"><p v-if="dialogRule" data-test="ps-rule">{{ dialogRule }}</p><p class="oui-meta">{{ t('ps.how') }}</p></div></details>
-          <details class="u1-details"><summary>{{ t('ps.withAgents') }}</summary><p class="oui-meta" data-test="ps-agent">{{ t('ps.agent') }}</p></details>
+          <OuiDisclosure data-test="ps-when" :title="t('ps.when')">
+            <div class="oui-stack"><p v-if="dialogRule" data-test="ps-rule">{{ dialogRule }}</p><p class="oui-meta">{{ t('ps.how') }}</p></div></OuiDisclosure>
+          <OuiDisclosure :title="t('ps.withAgents')"><p class="oui-meta" data-test="ps-agent">{{ t('ps.agent') }}</p></OuiDisclosure>
         </div>
       </OuiFormSection>
 
@@ -214,12 +228,17 @@ function onEnter(e: KeyboardEvent) { if (e.target instanceof HTMLInputElement &&
 
     <OuiFormSection id="connection" :icon="plug" :title="t('conn.title')" :aria-label="t('conn.title')">
       <form class="oui-formsection-rows" @submit.prevent="save" @keydown.enter="onEnter">
-        <OuiFormRow :label="t('conn.host')" for="c-host"><InputText id="c-host" v-model="form.host" class="oui-mono" :placeholder="t('conn.hostPh')" /></OuiFormRow>
-        <OuiFormRow :label="t('conn.key')" for="c-key">
-          <InputText id="c-key" v-model="form.apiKey" class="oui-mono" :type="showKey ? 'text' : 'password'" autocomplete="off" :placeholder="t('conn.keyPh')" />
-          <label class="u1-inline" for="c-key-show"><Checkbox v-model="showKey" input-id="c-key-show" binary />{{ t('conn.showKey') }}</label>
-        </OuiFormRow>
-        <OuiFormRow :label="t('conn.name')" for="c-name"><InputText id="c-name" v-model="form.name" /></OuiFormRow>
+        <!-- With saved printers the default one is a line (it is the first choice in the header's picker), its fields
+             behind Change: two open places that both define "the printer" read as two competing settings. -->
+        <OuiFormRow v-if="saved.length" :label="t('conn.default')" :hint="t('conn.defaultHelp')"><span data-test="conn-default">{{ defaultPrinter }}</span></OuiFormRow>
+        <component :is="saved.length ? OuiDisclosure : 'div'" :class="{ 'u1-contents': !saved.length }" v-bind="saved.length ? { title: t('conn.defaultEdit'), 'data-test': 'conn-default-edit' } : {}">
+          <OuiFormRow :label="t('conn.host')" for="c-host"><InputText id="c-host" v-model="form.host" class="oui-mono" :placeholder="t('conn.hostPh')" /></OuiFormRow>
+          <OuiFormRow :label="t('conn.key')" for="c-key">
+            <InputText id="c-key" v-model="form.apiKey" class="oui-mono" :type="showKey ? 'text' : 'password'" autocomplete="off" :placeholder="t('conn.keyPh')" />
+            <label class="u1-inline" for="c-key-show"><Checkbox v-model="showKey" input-id="c-key-show" binary />{{ t('conn.showKey') }}</label>
+          </OuiFormRow>
+          <OuiFormRow :label="t('conn.name')" for="c-name"><InputText id="c-name" v-model="form.name" /></OuiFormRow>
+        </component>
         <OuiFormRow :label="t('conn.sm')" for="c-sm"><InputText id="c-sm" v-model="form.spoolman" class="oui-mono" :placeholder="t('conn.smPh')" /></OuiFormRow>
       </form>
       <OuiFormRow :label="t('match.show')" for="match-show" :hint="t('match.showHelp')">
@@ -232,9 +251,11 @@ function onEnter(e: KeyboardEvent) { if (e.target instanceof HTMLInputElement &&
     </OuiFormSection>
 
     <OuiFormSection id="printers" :icon="printer" :title="t('conn.printers')" :aria-label="t('conn.printers')" :description="t('conn.printersHelp')">
-      <OuiPrinterList :printers="rows" :active="inUse" :labels="printerLabels" @use="id => bridge.post({ type: 'active_printer', value: id })"
-        @rename="(id, name) => setPrinters(saved.map(p => (p.host === id ? { ...p, name } : p)))" @remove="id => setPrinters(saved.filter(p => p.host !== id))" @add="addPrinter">
-        <template #fields><OuiFormRow :label="t('conn.key')" for="pr-key"><InputText id="pr-key" v-model="newKey" class="oui-mono" type="password" autocomplete="off" :placeholder="t('conn.keyPh')" /></OuiFormRow></template>
+      <OuiPrinterList :printers="rows" :active="inUse" :validate="checkAddress" @use="id => bridge.post({ type: 'active_printer', value: id })"
+        @edit="editPrinter" @remove="id => setPrinters(saved.filter(p => p.host !== id))" @add="addPrinter">
+        <template #after="{ printer, values }"><OuiFormRow :label="t('conn.key')" :for="printer ? 'pr-key-edit' : 'pr-key'">
+          <InputText :id="printer ? 'pr-key-edit' : 'pr-key'" :model-value="String(values.api_key ?? '')" class="oui-mono" type="password" autocomplete="off"
+            :placeholder="t('conn.keyPh')" data-test="printer-key" @update:model-value="v => (values.api_key = v ?? '')" /></OuiFormRow></template>
       </OuiPrinterList>
     </OuiFormSection>
 

@@ -306,7 +306,7 @@ onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('keyd
       <p v-if="why" id="su-why" class="u1-note" data-tone="warn">{{ why }}</p>
       <OuiStatus v-if="sent" state="busy" role="status">{{ t('setup.sending') }}</OuiStatus>
       <div class="su-actions">
-        <OuiPrinterSelect :model-value="printerIndex" :printers="printers" :label="t('setup.printer')" :disabled="sent" data-test="printer-pick"
+        <OuiPrinterSelect :model-value="printerIndex" :printers="printers" :disabled="sent" data-test="printer-pick"
                           @update:model-value="pickPrinter(Number($event))" />
         <Button severity="secondary" :label="t('setup.dontSend')" data-test="cancel" :disabled="sent" @click="cancel" />
         <Button size="large" class="su-apply" :severity="warnings.length ? 'warn' : undefined" :disabled="!canSend" :aria-describedby="sendWhy" data-test="send"

@@ -97,10 +97,11 @@ def clean_dashboard(value):
     return clean if len(json.dumps(clean)) <= DASHBOARD_MAX_BYTES else None
 
 
-def clean_printers(value):
+def clean_printers(value, notes=None):
     """The saved printers as stored: [{"name", "host", "api_key"}] with a host each, one entry per address and one
     Spoolman location prefix (printer_label) per name: a later name with a taken prefix gets " 2", " 3"... None when
-    the value is not such a list (the stored one is kept)."""
+    the value is not such a list (the stored one is kept). `notes` (a list) gets what was changed, for the user:
+    ("renamed", typed name, stored name) and ("dropped", typed name) for an address already in the list."""
     if not isinstance(value, list) or len(value) > PRINTERS_MAX:
         return None
     out = []
@@ -108,15 +109,50 @@ def clean_printers(value):
         if not isinstance(p, dict) or not all(isinstance(p.get(k, ""), str) for k in ("name", "host", "api_key")):
             return None
         host = p.get("host", "").strip().strip('"')[:200]
-        if host and not any(same_printer(o["host"], host) for o in out):
-            name = " ".join(p.get("name", "").split())[:40] or host
+        typed = " ".join(p.get("name", "").split())[:40] or host
+        if host and any(same_printer(o["host"], host) for o in out):
+            if notes is not None:
+                notes.append(("dropped", typed))
+        elif host:
+            name = typed
             stem, n = re.sub(r"\s*u1$", "", name, flags=re.I) or name, 1
             taken = {printer_label(o["name"]).casefold() for o in out}
             while printer_label(name).casefold() in taken:   # "Garage U1" after "Garage": "Garage 2"
                 n += 1
                 name = "%s %d" % (stem[:37], n)
+            if name != typed and notes is not None:
+                notes.append(("renamed", typed, name))
             out.append({"name": name, "host": host, "api_key": p.get("api_key", "").strip()[:200]})
     return out
+
+
+_ADDRESS = re.compile(r"(https?://)?(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9.-]*[a-z0-9])?)(:\d{1,5})?/?", re.I)
+
+
+def valid_address(host):
+    """A printer address as typed: a host name or IP, an optional http(s):// and :port. No spaces or paths."""
+    return bool(_ADDRESS.fullmatch(str(host or "").strip().strip('"')))
+
+
+def edit_printer(printers, old_host, name, address, api_key=None):
+    """`printers` with the one at `old_host` given a new name and address in place (its order kept). `api_key` None
+    or the masked "••••" keeps the stored key, so an address edit never loses it; "" clears it. Raises ValueError
+    with a code: "unknown" (no printer at old_host), "address" (empty or not an address), "address_taken" (another
+    saved printer has it), "name_taken" (another saved printer has the same Spoolman location name)."""
+    old = next((p for p in printers if same_printer(p["host"], old_host)), None)
+    if old is None:
+        raise ValueError("unknown")
+    host = str(address or "").strip().strip('"')[:200]
+    if not valid_address(host):
+        raise ValueError("address")
+    others = [p for p in printers if p is not old]
+    if any(same_printer(p["host"], host) for p in others):
+        raise ValueError("address_taken")
+    name = " ".join(str(name or "").split())[:40] or host
+    if any(printer_label(p["name"]).casefold() == printer_label(name).casefold() for p in others):
+        raise ValueError("name_taken")
+    key = old["api_key"] if api_key is None or api_key == "••••" else str(api_key).strip()[:200]
+    return [{"name": name, "host": host, "api_key": key} if p is old else p for p in printers]
 
 
 def same_printer(a, b):

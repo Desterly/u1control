@@ -45,6 +45,19 @@ async function pick(root, label) {
 // Command results are toasts (bottom-left, shared OuiToastHost); the print setup pop-up's warnings are banners.
 // A toast that was closed stays in the page for its leave transition: it no longer counts.
 const toastText = t => [q('strong', t), q('.oui-toast-body', t)].filter(Boolean).map(text).join(' ');
+// One scroll owner per view: boxes that scroll inside another scrolling box or inside a page that scrolls itself (a
+// position: fixed popover or dialog, and a box marked data-scroll-ok, are left out). Also in shots.mjs.
+const nestedScrolls = () => {
+  const scrolls = e => { const s = getComputedStyle(e); return /auto|scroll/.test(s.overflowY) && e.clientHeight > 0 && e.scrollHeight > e.clientHeight + 1; };
+  const fixed = e => { for (let a = e; a; a = a.parentElement) if (getComputedStyle(a).position === 'fixed') return true; return false; };
+  const all = [...document.querySelectorAll('body *')].filter(scrolls);
+  const page = document.documentElement.scrollHeight > innerHeight + 1;
+  const name = x => x.tagName.toLowerCase() + '.' + String(x.className).split(' ')[0];
+  return all.filter(e => !e.closest('[data-scroll-ok]') && !fixed(e)).flatMap(e => {
+    const up = all.filter(a => a !== e && a.contains(e));
+    return up.length ? [name(e) + ' in ' + up.map(name).join(' > ')] : page ? [name(e) + ' in the scrolling page'] : [];
+  });
+};
 const toasts = () => qa('.oui-toast:not(.oui-toast-leave-active)').map(toastText).join(' | ');
 const alerts = () => [...qa('[role=alert] .oui-banner').map(text), toasts()].filter(Boolean).join(' | ');
 const ROWS = [{id: 7, filament_id: 70, name: 'Matte Black', vendor: 'Generic', material: 'PLA', colour: '#111111', colours: [], remaining: 500, low: false, use_first: false, location: 'Shelf A'},
@@ -169,7 +182,7 @@ test('toolhead card: weight said once, pressure advance spelled out, Edit and Re
   await reply(last('cmd', 'spools'), {spools: [{id: 7, vendor: 'Generic', name: 'Matte Black', material: 'PLA', colour: '#111111', remaining: 396, initial: 1000}], bindings: {'0': 7}, via: 'moonraker'});
   await until(() => text(q('[data-pick="0"]')).includes('Matte Black'), 'T1 shows its spool');
   const card = q('.hc');
-  eq(text(q('[data-pick="0"]')), '#7 Generic Matte Black · PLA', 'H1: the chooser names the spool; the grams are on the bar above only');
+  eq(text(q('[data-pick="0"]')), 'Generic Matte Black · PLA', 'H1: the chooser names the spool; the grams are on the bar above only');
   assert(text(q('.oui-slot-amount', card)).includes('396'), 'the weight is on the bar');
   assert(text(q('[data-pa="0"]')).startsWith('Pressure advance 0.02 · Standard nozzle') && q('[data-save-pa="0"]') && text(q('[data-save-pa="0"]')) === 'Save to spool', 'H3: spelled out, Save to spool kept: ' + text(q('[data-pa="0"]')));
   assert(!q('[data-feed]', card) && !text(card).includes('Feeder'), 'H3: a head loaded as usual has no feeder line');
@@ -664,7 +677,7 @@ test('setup: saved printers: pick one next to Send; Send waits for its toolheads
   assert(text(q('.su-printer-name')).includes('Bench U1'), 'the preset printer by the printer name: ' + text(q('.su-printer-name')));
   assert(byTest('stored-pa'), 'stored PA offered for the first printer');
   await click(pick); await until(() => q('.p-select-overlay'), 'options open');
-  eq(qa('.p-select-overlay [role="option"]').map(o => o.textContent.trim()), ['Bench U1', 'Right'], 'printers by name');
+  eq(qa('.p-select-overlay [role="option"] .oui-truncate:first-child').map(o => o.textContent.trim()), ['Bench U1', 'Right'], 'printers by name, each with its address under it');
   await click(qa('.p-select-overlay [role="option"]')[1]);
   await until(() => sent().some(m => m.printer === 1), 'pick posted');
   assert(text(q('.su-printer-name')).includes('Right') && text(byTest('printer')).includes('192.0.2.20'), 'header follows the pick');
@@ -900,6 +913,19 @@ test('stock lists, filters and links with the list key and printer generation', 
   eq(text(q('[data-stock="7"]')), 'Link to T1', 'another target: the link is offered again');
 `);
 
+for (const size of [[420, 800], [1280, 720], [1900, 1000]]) test(`stock: at ${size.join('x')} a long list is the tab's one scroller`, `
+  await connect('stock', 4);
+  await post({type: 'status', data: VIEW()});
+  await until(() => last('cmd', 'stock'));
+  const rows = Array.from({length: 60}, (_, i) => ({...ROWS[0], id: 100 + i, name: 'Spool ' + i}));
+  await reply(last('cmd', 'stock'), STOCK({stock: {...STOCK().stock, rows}}));
+  await tab('stock');
+  await until(() => stockRows().length > 5, 'the list is drawn');
+  await sleep(100); await settle();
+  eq(nestedScrolls(), [], 'no scroll in a scroll');
+  const list = q('.sv-list').getBoundingClientRect();
+  assert(list.bottom <= innerHeight + 1 && document.documentElement.scrollHeight <= innerHeight + 1, 'the list ends in the window and the page does not scroll: ' + list.bottom + ' / ' + innerHeight);
+`, { size });
 test('stock: a tagged head needs FORCE confirmation', `
   await connect();
   await post({type: 'status', data: VIEW({rfid: [{uid: 'AA'}, null, null, null]})});
@@ -996,7 +1022,7 @@ test('stock: Link to on hover and focus, the row links too; empty spools last an
   eq(getComputedStyle(b).opacity, '1', 'ST2: Tab reaches it and shows it');
   b.blur(); await settle();
   await click(q('[data-row="11"] .sc-id'));
-  assert(dialogOpen() && dialogText().includes('#11'), 'ST2: the row itself links, asking first: ' + dialogText());
+  assert(dialogOpen() && dialogText().includes('Acme White') && !dialogText().includes('#11'), 'ST2: the row itself links, asking first, naming the spool: ' + dialogText());
   await yes();
   eq(cmds('stock_assign').map(m => m.args.spool_id), [11], 'linked from the row');
   await reply(last('cmd', 'stock_assign'), {bindings: {'0': 11}});
@@ -1206,7 +1232,7 @@ const PRINTERS_CFG = `post({type: 'config', mode: 'automagic', stored: {}, versi
     settings: {mode: 'automagic', host: '', api_key: '', printer_name: 'Bench U1', spoolman_url: '',
       printers: [{name: 'Left', host: '192.0.2.10', api_key: '••••'}, {name: 'Right', host: '192.0.2.20', api_key: ''}],
       printer_choices: [{name: 'Left', address: '192.0.2.10', active: true}, {name: 'Right', address: '192.0.2.20', active: false}]}})`;
-test('settings: Printers page adds, renames, removes and picks the printer in use; keys stay masked', `
+test('settings: Printers page adds, edits, removes and picks the printer in use; keys stay masked', `
   await connect(); await ${PRINTERS_CFG};
   await tab('settings');
   const row = i => qa('[data-test="printers"] li')[i];
@@ -1216,12 +1242,29 @@ test('settings: Printers page adds, renames, removes and picks the printer in us
   assert(!q('[data-test="printer-use"]', row(0)), 'no Use on the one in use');
   await click(q('[data-test="printer-use"]', row(1)));
   eq(last('active_printer').value, '192.0.2.20', 'Use switches the printer');
-  await click(q('[data-test="printer-rename"]', row(1)));
-  await until(() => byTest('printer-name'), 'rename in place');
-  await type(byTest('printer-name'), 'Right side');
-  byTest('printer-name').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
-  await settle();
-  eq(last('printers').value, [{name: 'Left', host: '192.0.2.10', api_key: '••••'}, {name: 'Right side', host: '192.0.2.20', api_key: ''}], 'renamed, key still masked');
+  await click(q('[data-test="printer-edit"]', row(0)));
+  await until(() => byTest('printer-edit-form'), 'Edit opens the printer form in its row');
+  eq(byTest('printer-edit-address').value, '192.0.2.10', 'its address can be edited, not only its name');
+  eq(q('[data-test="printer-key"]', byTest('printer-edit-form')).value, '••••', 'its key opens masked');
+  await type(byTest('printer-edit-address'), '192.0.2.20');
+  await click(byTest('printer-edit-save'));
+  await until(() => text(byTest('printer-edit-form')).includes('Another printer has this address'), 'a taken address is said under the field');
+  await type(byTest('printer-edit-address'), 'not an address');
+  await click(byTest('printer-edit-save'));
+  await until(() => text(byTest('printer-edit-form')).includes('IP address or network name'), 'a bad address is said under the field');
+  eq(sent().filter(m => m.type === 'printer_edit').length, 0, 'nothing sent while the form is wrong');
+  await type(q('[data-test="printer-name"]', byTest('printer-edit-form')), 'Left side');
+  await type(byTest('printer-edit-address'), '192.0.2.11');
+  await click(byTest('printer-edit-save'));
+  const ed = last('printer_edit');
+  eq([ed.host, ed.name, ed.address, ed.api_key], ['192.0.2.10', 'Left side', '192.0.2.11', '••••'], 'name and address edited, the masked key kept');
+  await fail(ed, 'Another saved printer already has that address');
+  await until(() => toasts().includes('already has that address'), 'what the plugin refuses is said: ' + toasts());
+  await click(q('[data-test="printer-edit"]', row(1)));
+  await until(() => byTest('printer-edit-form'), 'Edit opens again');
+  await type(q('[data-test="printer-key"]', byTest('printer-edit-form')), 'new-key');
+  await click(byTest('printer-edit-save'));
+  eq([last('printer_edit').host, last('printer_edit').address, last('printer_edit').api_key], ['192.0.2.20', '192.0.2.20', 'new-key'], 'a new key is sent with the edit');
   const before = sent().filter(m => m.type === 'printers').length;
   await click(q('[data-test="printer-remove"]', row(0)));
   await until(() => q('.p-dialog [data-dlg="confirm"]'), 'remove asks first');
@@ -1229,19 +1272,37 @@ test('settings: Printers page adds, renames, removes and picks the printer in us
   eq(sent().filter(m => m.type === 'printers').length, before, 'nothing removed before the answer');
   await click(q('.p-dialog [data-dlg="confirm"]'));
   eq(last('printers').value, [{name: 'Right', host: '192.0.2.20', api_key: ''}], 'removed');
-  const add = byTest('printer-add').querySelectorAll('input');
-  await type(add[0], 'Third'); await type(add[2], '192.0.2.30');
-  eq(add[1].type, 'password', 'key hidden');
+  await until(() => !q('.p-dialog'), 'the question closed (focus back on the list)'); await settle();
+  await type(byTest('printer-add-name'), 'Third'); await type(byTest('printer-address'), '192.0.2.30');
+  eq(q('[data-test="printer-key"]', byTest('printer-add')).type, 'password', 'the API key comes after the address, hidden');
   assert(text(byTest('printer-add')).includes('Printer address'), 'worded Printer address');
   await click(byTest('printer-add-btn'));
   eq(last('printers').value.at(-1), {name: 'Third', host: '192.0.2.30', api_key: ''}, 'added');
+  await type(byTest('printer-address'), 'two words'); await click(byTest('printer-add-btn'));
+  await until(() => text(byTest('printer-add')).includes('IP address or network name'), 'Add checks the address too');
+`);
+test('printers: an unreachable pick is named, list edits are said, the default printer is one line', `
+  await until(() => last('hello'));
+  await ${PRINTERS_CFG};
+  await fail(last('hello'), 'the connection timed out. Check that the printer is on and on the same network');
+  const panel = byTest('unreachable');
+  assert(text(panel).includes('Left doesn’t answer') && !text(panel).includes('U1 doesn’t answer'), 'names the printer picked, not "U1": ' + text(panel));
+  await tab('settings');
+  assert(text(byTest('target-alert')).includes('Left doesn’t answer'), 'the banner names it too: ' + text(byTest('target-alert')));
+  eq(text(byTest('conn-default')), 'Bench U1, at the selected U1 preset’s address', 'the default printer is one line');
+  assert(!q('#c-host').checkVisibility(), 'its fields wait behind Change');
+  await click(q('summary', byTest('conn-default-edit')));
+  assert(q('#c-host').checkVisibility(), 'Change opens them');
+  eq(text(q('label[for="c-name"]')), 'Printer name', 'no internal wording');
+  await post({type: 'notice', text: 'Saved as Garage 2: another printer already uses the name Garage U1'});
+  await until(() => toasts().includes('Saved as Garage 2'), 'a changed name is said: ' + toasts());
 `);
 test('header: the printer select switches the printer every tab shows; hidden with one', `
   await connect(); await ${PRINTERS_CFG};
   const sel = byTest('printer-select');
   assert(sel && text(sel).includes('Left'), 'shows the printer in use');
   await click(sel); await until(() => q('.p-select-overlay'), 'options open');
-  eq(qa('.p-select-overlay [role="option"]').map(o => o.textContent.trim()), ['Left', 'Right'], 'printers by name');
+  eq(qa('.p-select-overlay [role="option"] .oui-truncate:first-child').map(o => o.textContent.trim()), ['Left', 'Right'], 'printers by name, each with its address under it');
   await click(qa('.p-select-overlay [role="option"]')[1]);
   eq(last('active_printer').value, '192.0.2.20', 'switch asked for');
   await post({type: 'config', mode: 'automagic', stored: {}, version: 't', spooler: {}, automations: [], settings: {mode: 'automagic', printers: [], printer_choices: []}});
@@ -1398,14 +1459,15 @@ test('B-01: focus and typed values survive 2 s status ticks; dialogs return focu
 test('U05: unconfirmed use listed with identity; marking checked is local and needs confirmation', `
   await connect();
   await until(() => last('cmd', 'usage'));
-  const entry = {id: 'abc', at: null, spool: 7, grams: 12.5, head: 1, file: 'gcodes/benchy.gcode', error: 'Spoolman timeout', printer: 'u1:80', printer_name: 'Bench U1'};
+  const entry = {id: 'abc', at: null, spool: 7, spool_name: 'Prusament Matte Black', grams: 12.5, head: 1, file: 'gcodes/benchy.gcode', error: 'timeout', printer: 'u1:80', printer_name: 'Bench U1'};
   await reply(last('cmd', 'usage'), {pending: [], unconfirmed: [entry], acknowledged: [], acknowledged_total: 0, save_error: '', restore_notice: '2 unreadable unconfirmed entries were skipped'});
   const card = byTest('usage-card');
   assert(card, 'card shown');
   assert(text(card).includes('1 filament use') || text(card).includes('benchy.gcode'), 'the banner names the use before Review: ' + text(card));
   await click(byTest('usage-review'));   // the list and "I checked it in Spoolman" are behind Review
   const t = text(card);
-  for (const s of ['1 unconfirmed use', 'benchy.gcode', 'T2', '12.5', '#7', 'time unknown', 'Spoolman timeout', 'never sends them again', 'unreadable'])
+  assert(!text(card).includes('#7'), 'the spool by its name, not its number: ' + text(card));
+  for (const s of ['1 unconfirmed use', 'benchy.gcode', 'T2', '12.5', 'Prusament Matte Black', 'time unknown', 'Spoolman didn’t answer in time', 'never sends them again', 'unreadable'])
     assert(t.includes(s), 'shows ' + s + ': ' + t);
   const before = __t.sent.length;
   await click(btn('Mark the use on T2 of benchy.gcode as checked'));
@@ -1671,7 +1733,7 @@ test('firmware settings that restart Klipper wait for the print; the others stay
   assert(btn('Apply Spoolman Integration').disabled, 'Spoolman restarts Klipper: waits');
   assert(!btn('Apply Remote Screen').disabled && !btn('Apply SSH Access').disabled, 'safe ones stay');
   assert(btn('Restart Klipper').disabled && btn('Reboot printer').disabled, 'print-ending actions wait');
-  assert(!btn('Restart Moonraker').disabled, 'Moonraker restart stays');
+  assert(!btn('Restart connection service').disabled, 'Moonraker restart stays');
   assert(text(byTest('ext-print-why')).includes('print'), 'says why: ' + text(byTest('ext-print-why')));
   await post({type: 'status', data: VIEW()});
   assert(!btn('Apply Spoolman Integration').disabled && !btn('Restart Klipper').disabled, 'idle again: all on');
@@ -2201,9 +2263,8 @@ for (const size of [[420, 900], [600, 720]]) test(`files: at ${size.join('x')} t
   for (const n of ['a', 'b']) { const r = row(n).getBoundingClientRect(); assert(r.top >= rows.top - 1 && r.bottom <= rows.bottom + 1, n + '.gcode is in sight: ' + r.top + '..' + r.bottom + ' in ' + rows.top + '..' + rows.bottom); }
   assert(tools.bottom <= bulk.top + 1 && box('#files-filter').bottom <= tools.bottom + 1, 'the path, New folder and the filter keep their own lines: ' + tools.bottom + ' / ' + bulk.top);
   assert(bulk.bottom <= rows.top + 1 && box('.oui-files-bar .p-button-danger').bottom <= bulk.bottom + 1, 'Move to and Delete are whole, over the rows');
-  assert(detail.top >= rows.bottom - 1 && detail.height <= all.height * 0.42, 'the details sit under the list and take no more than their share: ' + detail.height + ' of ' + all.height);
-  const pane = q('.oui-files-detail');
-  assert(pane.scrollHeight <= pane.clientHeight + 1 || getComputedStyle(pane).overflowY === 'auto', 'details that do not fit scroll inside their pane');
+  assert(detail.top >= rows.bottom - 1, 'the details sit under the list: ' + detail.top + ' / ' + rows.bottom);
+  eq(nestedScrolls(), [], 'stacked, the browser takes its content height: the page is the one scroller');
   assert(document.documentElement.scrollWidth <= innerWidth, 'no sideways scrolling');
 `, { size });
 
@@ -2719,12 +2780,16 @@ test('Apply to project filaments: busy until the plugin answers, then says what 
   assert(byTest('sync').disabled, 'busy while OrcaSlicer applies');
   await click(byTest('sync'));
   eq(sent().filter(x => x.type === 'sync_project').length, 1, 'a second click sends nothing');
-  await reply(m, {text: 'Project filaments 1: Generic PLA, 2: Generic PETG', done: 2, problems: 0});
-  await until(() => toasts().includes('Generic PETG'), 'what was applied is shown: ' + toasts());
+  await reply(m, {text: 'Project filaments set: 1: Generic PLA, 2: Generic PETG.', done: 2, problems: 0, tone: 'success'});
+  await until(() => q('.oui-toast[data-toast-tone=success]') && toasts().includes('Generic PETG'), 'what was applied is shown, as a success: ' + toasts());
   assert(!byTest('sync').disabled, 'free again');
   await click(byTest('sync'));
-  await reply(last('sync_project'), {text: 'Project filaments unchanged. Problems: filament 1: no preset', done: 0, problems: 1});
-  await until(() => q('.oui-toast[role=alert]') && toasts().includes('no preset'), 'why not is shown, as an error: ' + toasts());
+  await reply(last('sync_project'), {text: 'Project filaments set: 1: Generic PLA. Set the colours by hand.', done: 1, problems: 1, tone: 'warn'});
+  await until(() => q('.oui-toast[data-toast-tone=warn]') && toasts().includes('by hand'), 'something left to do by hand: a warning, not an error: ' + toasts());
+  assert(!q('.oui-toast[role=alert]'), 'no error tone for a sync that worked');
+  await click(byTest('sync'));
+  await reply(last('sync_project'), {text: "Filament 1 wasn't changed.", done: 0, problems: 1, tone: 'error'});
+  await until(() => q('.oui-toast[role=alert]') && toasts().includes("wasn't changed"), 'nothing set: an error: ' + toasts());
 `);
 
 test('toolhead cards: the matched preset can be hidden in Settings, and comes back', `
@@ -3533,7 +3598,7 @@ test('spool chooser: a colour with several spools opens a dialog fullest first; 
   eq(cmds('bind_spool').map(m => [m.args.head, m.args.spool_id]), [[1, 21]], 'the spool chosen in the dialog is linked');
   await reply(last('cmd', 'bind_spool'), true);
   await post({type: 'status', data: VIEW({bindings: {'1': 21}})});
-  await until(() => text(q('[data-pick="1"]')).includes('#21'), 'the card shows it: ' + text(q('[data-pick="1"]')));
+  await until(() => text(q('[data-pick="1"]')).includes('Acme Spool 21') && !text(q('[data-pick="1"]')).includes('#'), 'the card shows it: ' + text(q('[data-pick="1"]')));
   await click(q('[data-pick="1"]')); await until(panel, 'opened again');
   eq(q('[data-colour][aria-current="true"]', panel())?.dataset.colour, '#e5484d', 'the linked colour is marked');
   document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); await settle();

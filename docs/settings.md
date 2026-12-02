@@ -45,8 +45,11 @@ plugin uses the same file. Change them on the **Settings** page of the U1 Contro
 ## Several printers (both modes)
 
 One printer preset can print on any of several U1s. Add each one on **Settings > Printers**: a name, its printer address
-and the API key only when it needs one (keys are never sent back to the page). Each row has **Use**, **Rename** (in
-place: Enter saves, Escape cancels) and **Remove**, which asks first; the printer in use is marked **In use**. When the preset's own address (or `host`) isn't in the list, it
+and the API key only when it needs one (keys are never sent back to the page). Each row has **Use**, **Edit** and
+**Remove**, which asks first; the printer in use is marked **In use**. **Edit** opens the printer's name, address and API
+key in its row (Enter saves, Escape cancels): the key stays unless you type a new one (empty it to remove it), the printer
+in use stays in use at its new address, and a new name moves its Spoolman links ("Garage U1 T2" becomes "Shed U1 T2").
+A name or address another saved printer has, or an address that isn't one, is said under the field and nothing is saved. When the preset's own address (or `host`) isn't in the list, it
 is offered too, first, under the printer name.
 
 - **The printer in use.** With two or more printers, a printer choice at the top of the U1 Control tab switches it.
@@ -65,7 +68,8 @@ is offered too, first, under the printer name.
   sends to a given printer goes there, without the choice, and is booked under that printer's name. **Send**
   (upload only) and the Device tab stay on OrcaSlicer's own printer.
 - Each saved printer is its own Spoolman location, named after it (`<name> U1 T<n>`). Names are unique by that
-  location: a second "Garage" is saved as "Garage 2". A printer never shows, moves, clears or charges a spool
+  location: a second "Garage" is saved as "Garage 2", and the page says so (as it does for an address already in the
+  list, which is not added again). A printer never shows, moves, clears or charges a spool
   located on another known printer's toolhead.
 
 ## Profile overrides
