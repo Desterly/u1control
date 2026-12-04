@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Unreleased]
+
+## [0.30.3] - 2026-12-04
+
 ### Fixed
 - **Two OrcaSlicer windows.** A second window starting up no longer deletes the first window's upload in progress:
   an upload's temp file names the process writing it, and only files of a process that is gone, or older than an
